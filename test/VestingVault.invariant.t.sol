@@ -94,7 +94,7 @@ contract VestingVaultInvariantTest is Test {
         uint256 sum;
         uint256 n = vault.scheduleCount();
         for (uint256 id = 1; id <= n; ++id) {
-            (, uint256 total, uint256 released,,,,, bool revoked,) = vault.schedules(id);
+            (, uint256 total, uint256 released,,,,,, bool revoked) = vault.schedules(id);
             uint256 cap = revoked ? vault.vestedAmount(id) : total;
             assertLe(released, cap);
             sum += cap - released;

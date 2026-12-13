@@ -94,7 +94,7 @@ Rounding is always down; the remainder is released at the end. For `total = 1000
 
 **Events:** `ScheduleCreated`, `Released`, `Revoked`, `ScheduleTransferred`.
 
-**Custom errors** (cheaper than revert strings and easy to test): `ZeroAddress`, `ZeroAmount`, `ZeroDuration`, `CliffExceedsDuration`, `InsufficientUnallocated(available, requested)`, `UnknownSchedule(id)`, `NothingToRelease`, `NotRevocable`, `AlreadyRevoked`, `NothingToWithdraw`, `NotBeneficiary`.
+**Custom errors** (cheaper than revert strings and easy to test; the only string revert is `"zero token"` in the constructor, which belongs to the provided starter code): `ZeroAddress`, `ZeroAmount`, `ZeroDuration`, `CliffExceedsDuration`, `InsufficientUnallocated(available, requested)`, `UnknownSchedule(id)`, `NothingToRelease`, `NotRevocable`, `AlreadyRevoked`, `NothingToWithdraw`, `NotBeneficiary`.
 
 ### Typical flow
 
@@ -149,13 +149,13 @@ The test suite covers:
 Output of `forge test` and `forge coverage` (forge 1.10.1):
 
 ```
-VestingVaultTest           20 passed, 0 failed   (unit + fuzz, 1000 fuzz runs)
+VestingVaultTest           21 passed, 0 failed   (unit + fuzz, 1000 fuzz runs)
 VestingVaultInvariantTest   1 passed, 0 failed   (both invariants, 256 runs x 50 calls, 0 reverts)
-Ran 2 test suites: 21 tests passed, 0 failed, 0 skipped (21 total tests)
+Ran 2 test suites: 22 tests passed, 0 failed, 0 skipped (22 total tests)
 
 | File                 | % Lines         | % Statements   | % Branches     | % Funcs         |
 |----------------------|-----------------|----------------|----------------|-----------------|
-| src/VestingVault.sol | 100.00% (76/76) | 98.97% (96/97) | 95.45% (21/22) | 100.00% (13/13) |
+| src/VestingVault.sol | 100.00% (77/77) | 98.97% (96/97) | 95.83% (23/24) | 100.00% (13/13) |
 ```
 
 ## Local deployment and frontend
@@ -178,12 +178,14 @@ Ran 2 test suites: 21 tests passed, 0 failed, 0 skipped (21 total tests)
 
 The dApp lets you:
 
+- list the node's accounts, copy any address, switch which account you act as, or fill an address into the beneficiary / withdraw-to fields with one click (you can also paste a local test private key to act as that account)
 - see the vault overview (owner, balance, allocated / unallocated, chain time) and your role
 - fund the vault (mint the mock token or transfer from your account) and withdraw unallocated tokens
 - create schedules with start offset / cliff / duration in days
 - list schedules with vested / released / releasable amounts and call `release`, `revoke` and `transfer`
 - move chain time forward (`evm_increaseTime` + `evm_mine`) to watch vesting progress
-- run a self-check that creates schedules at the points of the table above and compares `vestedAmount` with it (must be run as the owner)
+- run a self-check that creates one schedule per row of the table above, each for a different beneficiary with a role (team and advisors revocable, investors non-revocable), and compares `vestedAmount` with the table (must be run as the owner)
+- give schedules optional labels such as "Seed investor" or "Team — CTO" (kept in the browser only; the contract has no labels)
 
 ## Security model
 

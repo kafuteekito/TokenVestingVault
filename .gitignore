@@ -13,3 +13,6 @@ docs/
 # Dotenv file
 .env
 lcov.info
+
+# Windows / Git Bash crash dumps
+*.stackdump

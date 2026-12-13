@@ -37,6 +37,16 @@
   .pass { color:var(--ok); } .fail { color:var(--err); }
   .scroll { overflow-x:auto; }
   .hint { color:var(--dim); font-size:12px; }
+  .copy { cursor:pointer; user-select:all; border-bottom:1px dashed var(--line); }
+  .copy:hover { color:var(--acc); }
+  table.accts td { padding:4px 8px; }
+  table.accts tr.active td { background:#1a2537; }
+  table.accts tr.active td:first-child { color:var(--acc); }
+  .role { display:inline-block; margin-left:6px; padding:1px 7px; border-radius:10px; font-size:11px; border:1px solid var(--line); }
+  .role.team { color:#9ad1ff; border-color:#2f5d8a; }
+  .role.investor { color:#f5c26b; border-color:#7a5a24; }
+  .role.advisor { color:#c7a2ff; border-color:#57407e; }
+  #toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:#1f2a3d; border:1px solid #33517a; padding:6px 12px; border-radius:6px; font-size:12px; }
 </style>
 </head>
 <body>
@@ -56,9 +66,15 @@
       <div><label>RPC URL (local mode and time-warp)</label><input type="text" id="rpc" class="wide" value="http://127.0.0.1:8545"></div>
       <div style="align-self:end"><button id="connect">Connect</button></div>
     </div>
-    <div class="row" id="acctRow" style="display:none">
-      <div><label>Act as account</label><select id="acct" class="mono" style="min-width:420px"></select></div>
+    <div id="acctRow" style="display:none">
+      <label>Accounts on the node (click an address or "copy" to copy it)</label>
+      <div class="scroll"><table id="acctTable" class="accts"></table></div>
+      <div class="row" style="margin-top:8px">
+        <div><label>…or act as a private key (local test keys only, never a real wallet)</label><input type="password" id="pk" class="wide mono" placeholder="0x… (64 hex chars)"></div>
+        <div style="align-self:end"><button id="usePk">Use key</button></div>
+      </div>
     </div>
+    <div class="hint" id="actingAs"></div>
     <div class="row">
       <div><label>VestingVault address</label><input type="text" id="vaultAddr" class="wide" placeholder="0x..."></div>
       <div style="align-self:end"><button id="load">Load vault</button></div>
@@ -101,6 +117,7 @@
     <div class="row">
       <div><label>Beneficiary</label><input type="text" id="ben" class="wide" placeholder="0x..."></div>
       <div><label>Amount (tokens)</label><input type="number" id="amt" value="1000"></div>
+      <div><label>Label (optional, only stored in this browser)</label><input type="text" id="lbl" placeholder="e.g. Team — engineer"></div>
     </div>
     <div class="row">
       <div><label>Start offset, days (negative = in the past)</label><input type="number" id="off" value="0"></div>
@@ -141,7 +158,7 @@
     <div class="row">
       <button id="selfcheck">Run README table check (creates 8 schedules)</button>
     </div>
-    <div class="hint">Creates 8 retroactive schedules of 1000 tokens (cliff 12 m, duration 48 m, 30-day months), reads <span class="mono">vestedAmount</span> and compares with the table in the README. Must be run as the owner.</div>
+    <div class="hint">Creates 8 retroactive schedules of 1000 tokens (cliff 12 m, duration 48 m, 30-day months), one per row of the README table, each for a <b>different beneficiary</b> (accounts #1–#8) with a role: team members and advisors get <i>revocable</i> schedules, investors get <i>non-revocable</i> ones. Then reads <span class="mono">vestedAmount</span> and compares with the README table. Must be run as the owner.</div>
     <div class="scroll"><table id="checkOut" style="margin-top:8px"></table></div>
   </section>
 
@@ -159,14 +176,14 @@ const VAULT_ABI = [
   'function owner() view returns (address)',
   'function scheduleCount() view returns (uint256)',
   'function totalAllocated() view returns (uint256)',
-  'function schedules(uint256) view returns (address beneficiary, uint256 total, uint256 released, uint64 start, uint64 cliff, uint64 duration, bool revocable, bool revoked, uint64 revokedAt)',
+  'function schedules(uint256) view returns (address beneficiary, uint256 total, uint256 released, uint64 start, uint64 cliff, uint64 duration, uint64 revokedAt, bool revocable, bool revoked)',
   'function schedulesOf(address) view returns (uint256[])',
   'function vestedAmount(uint256) view returns (uint256)',
   'function releasable(uint256) view returns (uint256)',
   'function createSchedule(address,uint256,uint64,uint64,uint64,bool) returns (uint256)',
   'function revoke(uint256) returns (uint256)',
   'function release(uint256) returns (uint256)',
-  'function withdrawUnallocated(address)',
+  'function withdrawUnallocated(address) returns (uint256)',
   'function transferSchedule(uint256,address)',
   'error ZeroAddress()',
   'error ZeroAmount()',
@@ -195,6 +212,97 @@ const TOKEN_ABI = [
 
 const $ = id => document.getElementById(id);
 let provider, signer, account, vault, token, vaultAddr, dec = 18, sym = 'TOKEN';
+let accounts = [];
+
+// Schedule labels ("Seed investor", "Team — CTO", ...). The contract has no labels, so they are kept
+// in this browser only (localStorage, per vault address).
+let labels = {};          // schedule id -> label
+let rolesByAddr = {};     // lowercased address -> [labels of its schedules]
+const labelKey = () => 'labels:' + (vaultAddr || '').toLowerCase();
+function loadLabels() {
+  labels = {};
+  try { labels = JSON.parse(localStorage.getItem(labelKey()) || '{}'); } catch {}
+}
+function saveLabel(id, text) {
+  if (!text) return;
+  labels[String(id)] = text;
+  try { localStorage.setItem(labelKey(), JSON.stringify(labels)); } catch {}
+}
+const roleClass = l => /investor/i.test(l) ? 'investor' : /advisor/i.test(l) ? 'advisor' : /team|founder/i.test(l) ? 'team' : '';
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const roleTag = l => `<span class="role ${roleClass(l)}">${esc(l)}</span>`;
+
+let toastTimer;
+function toast(msg) {
+  let t = $('toast');
+  if (!t) { t = document.createElement('div'); t.id = 'toast'; document.body.appendChild(t); }
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 1500);
+}
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text; document.body.appendChild(ta); ta.select();
+    document.execCommand('copy'); ta.remove();
+  }
+  toast('Copied ' + text);
+}
+window.copyText = copyText;
+// Clicking any element with data-copy copies its value.
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-copy]');
+  if (el) copyText(el.dataset.copy);
+});
+const copyable = (addr, label) => `<span class="copy mono" data-copy="${addr}" title="Click to copy ${addr}">${label || addr}</span>`;
+
+function renderAccounts() {
+  $('acctTable').innerHTML = accounts.map((a, i) => `<tr class="${account && a.toLowerCase() === account.toLowerCase() ? 'active' : ''}">
+    <td class="mono">#${i}</td>
+    <td>${copyable(a)}${(rolesByAddr[a.toLowerCase()] || []).map(roleTag).join('')}</td>
+    <td class="mono" id="accBal${i}" style="text-align:right;white-space:nowrap">${token ? '…' : '-'}</td>
+    <td style="white-space:nowrap">
+      <button class="small" data-copy="${a}">copy</button>
+      <button class="small" onclick="actAs('${a}')">act as</button>
+      <button class="small" onclick="fillField('ben','${a}')">→ beneficiary</button>
+      <button class="small" onclick="fillField('wdTo','${a}')">→ withdraw to</button>
+    </td></tr>`).join('');
+  if (accounts.length) {
+    $('acctTable').insertAdjacentHTML('afterbegin',
+      '<tr><th>#</th><th>Address</th><th style="text-align:right">Balance' + (token ? ' (' + sym + ')' : '') + '</th><th>Actions</th></tr>');
+  }
+  updateAccountBalances();
+}
+// Token balance of every listed account (shows where released / revoked tokens end up).
+async function updateAccountBalances() {
+  if (!token || !accounts.length) return;
+  try {
+    const bals = await Promise.all(accounts.map(a => token.balanceOf(a)));
+    bals.forEach((b, i) => { const c = $('accBal' + i); if (c) c.textContent = fmt(b); });
+  } catch (e) {
+    log('balances ✗ ' + errMsg(e), 'err');
+  }
+}
+function showActing() {
+  $('actingAs').innerHTML = account ? 'Acting as ' + copyable(account) : '';
+}
+window.fillField = (id, addr) => { $(id).value = addr; toast('Filled ' + (id === 'ben' ? 'beneficiary' : 'withdraw-to') + ' with ' + short(addr)); };
+window.actAs = async addr => {
+  try {
+    signer = await provider.getSigner(addr);
+    await setSigner();
+  } catch (e) { log('act as ✗ ' + errMsg(e), 'err'); }
+};
+async function setSigner() {
+  account = await signer.getAddress();
+  renderAccounts();
+  showActing();
+  log('Now acting as ' + account);
+  if (vault) await loadVault();
+}
 
 function log(msg, cls = '') {
   const d = document.createElement('div');
@@ -202,8 +310,32 @@ function log(msg, cls = '') {
   d.textContent = new Date().toLocaleTimeString() + '  ' + msg;
   $('log').prepend(d);
 }
+const vaultIface = new ethers.Interface(VAULT_ABI);
+const tokenIface = new ethers.Interface(TOKEN_ABI);
+const ERROR_HINTS = {
+  OwnableUnauthorizedAccount: 'only the vault owner can do this; switch to the owner account ("act as")',
+  NotBeneficiary: 'only the current beneficiary of this schedule can do this',
+  NothingToRelease: 'nothing is vested yet (or everything vested was already released)',
+  InsufficientUnallocated: 'the vault does not hold enough free tokens; fund it first',
+  NotRevocable: 'this schedule was created as non-revocable',
+  AlreadyRevoked: 'this schedule is already revoked',
+  NothingToWithdraw: 'there are no unallocated tokens to withdraw'
+};
 function errMsg(e) {
-  if (e && e.revert) return 'revert: ' + e.revert.name + '(' + e.revert.args.map(String).join(', ') + ')';
+  let rev = e && e.revert;
+  if (!rev) {
+    // ethers v6 does not decode custom errors raised during gas estimation, so decode them here.
+    const data = e && (e.data || e.info?.error?.data || e.error?.data);
+    if (typeof data === 'string' && data.length >= 10) {
+      for (const iface of [vaultIface, tokenIface]) {
+        try { const p = iface.parseError(data); if (p) { rev = p; break; } } catch {}
+      }
+    }
+  }
+  if (rev) {
+    const hint = ERROR_HINTS[rev.name] ? ' — ' + ERROR_HINTS[rev.name] : '';
+    return 'revert: ' + rev.name + '(' + rev.args.map(String).join(', ') + ')' + hint;
+  }
   return (e && (e.shortMessage || e.message)) || String(e);
 }
 const short = a => a.slice(0, 6) + '…' + a.slice(-4);
@@ -234,9 +366,10 @@ async function connect() {
     if ($('mode').value === 'local') {
       provider = new ethers.JsonRpcProvider($('rpc').value.trim());
       const list = await provider.listAccounts();
-      $('acct').innerHTML = list.map((a, i) => `<option value="${a.address}">#${i}  ${a.address}</option>`).join('');
+      accounts = list.map(a => a.address);
+      if (!accounts.length) throw new Error('The node has no unlocked accounts; use a private key below');
       $('acctRow').style.display = '';
-      signer = await provider.getSigner($('acct').value);
+      signer = await provider.getSigner(accounts[0]);
     } else {
       if (!window.ethereum) throw new Error('No injected wallet (MetaMask) found');
       provider = new ethers.BrowserProvider(window.ethereum);
@@ -245,8 +378,10 @@ async function connect() {
       $('acctRow').style.display = 'none';
     }
     account = await signer.getAddress();
+    renderAccounts();
+    showActing();
     const net = await provider.getNetwork();
-    $('net').textContent = 'Connected: chainId ' + net.chainId + ', account ' + account;
+    $('net').textContent = 'Connected: chainId ' + net.chainId;
     log('Connected as ' + account, 'ok');
     try { const s = localStorage.getItem('vaultAddr'); if (s && !$('vaultAddr').value) $('vaultAddr').value = s; } catch {}
     if (vault) await loadVault();
@@ -255,11 +390,15 @@ async function connect() {
   }
 }
 
-$('acct').onchange = async () => {
-  signer = await provider.getSigner($('acct').value);
-  account = await signer.getAddress();
-  log('Now acting as ' + account);
-  if (vault) await loadVault();
+$('usePk').onclick = async () => {
+  try {
+    if (!provider) throw new Error('Connect first');
+    const key = $('pk').value.trim();
+    if (/^(0x)?[0-9a-fA-F]{40}$/.test(key)) throw new Error('That is an address (40 hex chars), not a private key; use "act as" in the list instead');
+    signer = new ethers.Wallet(key, provider);
+    $('pk').value = '';
+    await setSigner();
+  } catch (e) { log('use key ✗ ' + errMsg(e), 'err'); }
 };
 
 async function loadVault() {
@@ -271,7 +410,8 @@ async function loadVault() {
     token = new ethers.Contract(t, TOKEN_ABI, signer);
     try { dec = Number(await token.decimals()); sym = await token.symbol(); } catch {}
     try { localStorage.setItem('vaultAddr', vaultAddr); } catch {}
-    $('tok').textContent = sym + ' ' + short(t);
+    loadLabels();
+    $('tok').innerHTML = sym + ' ' + copyable(t, short(t));
     log('Vault loaded: ' + vaultAddr, 'ok');
     await refresh();
   } catch (e) {
@@ -287,7 +427,7 @@ async function refresh() {
       vault.owner(), vault.scheduleCount(), vault.totalAllocated(),
       token.balanceOf(vaultAddr), provider.getBlock('latest')
     ]);
-    $('owner').textContent = short(owner);
+    $('owner').innerHTML = copyable(owner, short(owner));
     $('bal').textContent = fmt(bal) + ' ' + sym;
     $('alloc').textContent = fmt(alloc) + ' ' + sym;
     $('unalloc').textContent = fmt(bal > alloc ? bal - alloc : 0n) + ' ' + sym;
@@ -299,8 +439,14 @@ async function refresh() {
     $('role').textContent = isOwner ? 'Owner' : (mine.length ? 'Beneficiary (' + mine.length + ')' : 'Stranger');
 
     const rows = [];
+    rolesByAddr = {};
     for (let id = 1n; id <= count; id++) {
       const s = await vault.schedules(id);
+      const label = labels[String(id)];
+      if (label) {
+        const k = s.beneficiary.toLowerCase();
+        (rolesByAddr[k] = rolesByAddr[k] || []).includes(label) || rolesByAddr[k].push(label);
+      }
       const vested = await vault.vestedAmount(id);
       const rel = await vault.releasable(id);
       const pct = s.total > 0n ? Number(vested * 10000n / s.total) / 100 : 0;
@@ -308,7 +454,7 @@ async function refresh() {
       const status = s.revoked ? '<span class="tag rev">revoked</span>' : (s.revocable ? '<span class="tag">revocable</span>' : '<span class="tag">locked-in</span>');
       rows.push(`<tr>
         <td>${id}</td>
-        <td class="mono" title="${s.beneficiary}">${short(s.beneficiary)}${isBen ? ' (you)' : ''}</td>
+        <td style="white-space:nowrap">${copyable(s.beneficiary, short(s.beneficiary))}${isBen ? ' (you)' : ''}${label ? '<br>' + roleTag(label) : ''}</td>
         <td>${fmt(s.total)}</td>
         <td>${fmt(vested)}</td>
         <td>${fmt(s.released)}</td>
@@ -323,6 +469,7 @@ async function refresh() {
         </td></tr>`);
     }
     $('rows').innerHTML = rows.join('') || '<tr><td colspan="10" class="hint">No schedules yet.</td></tr>';
+    renderAccounts();
   } catch (e) {
     log('refresh ✗ ' + errMsg(e), 'err');
   }
@@ -366,12 +513,20 @@ $('create').onclick = async () => {
   const start = BigInt(blk.timestamp) + BigInt(Math.round(Number($('off').value) * day));
   const cliff = BigInt(Math.round(Number($('cliff').value) * day));
   const dur = BigInt(Math.round(Number($('dur').value) * day));
-  send('createSchedule', () => vault.createSchedule($('ben').value.trim(), parseAmt($('amt').value), start, cliff, dur, $('rev').checked));
+  const nextId = (await vault.scheduleCount()) + 1n;
+  const label = $('lbl').value.trim();
+  if (label) saveLabel(nextId, label); // shown once the row appears; harmless if the tx fails
+  const ok = await send('createSchedule', () => vault.createSchedule($('ben').value.trim(), parseAmt($('amt').value), start, cliff, dur, $('rev').checked));
+  if (ok) $('lbl').value = '';
 };
 
 $('selfcheck').onclick = async () => {
   if (!vault) return log('Load a vault first', 'err');
   try {
+    const owner = await vault.owner();
+    if (owner.toLowerCase() !== account.toLowerCase()) {
+      return log('table check ✗ you are acting as ' + short(account) + ', but only the owner ' + owner + ' can create schedules. Click "act as" on the owner account first.', 'err');
+    }
     const M = 2592000n; // 30 days
     const cliff = 12n * M, dur = 48n * M;
     const amt = ethers.parseUnits('1000', dec);
@@ -385,24 +540,34 @@ $('selfcheck').onclick = async () => {
     }
     const ts = BigInt((await provider.getBlock('latest')).timestamp);
     const base = await vault.scheduleCount();
+    // One beneficiary per row of the README table. Team and advisors: revocable (they can leave),
+    // investors: non-revocable (they paid, the project cannot take the tokens back).
     const cases = [
-      { label: 'Before start', m: -1, pct: 0 },
-      { label: 'Month 6 (inside cliff)', m: 6, pct: 0 },
-      { label: 'Month 11', m: 11, pct: 0 },
-      { label: 'Month 12 (cliff ends)', m: 12, pct: 25 },
-      { label: 'Month 24', m: 24, pct: 50 },
-      { label: 'Month 36', m: 36, pct: 75 },
-      { label: 'Month 48', m: 48, pct: 100 },
-      { label: 'Month 60 (after end)', m: 60, pct: 100 }
+      { label: 'Before start', m: -1, pct: 0, role: 'Advisor — joins next month', revocable: true },
+      { label: 'Month 6 (inside cliff)', m: 6, pct: 0, role: 'Team — engineer', revocable: true },
+      { label: 'Month 11', m: 11, pct: 0, role: 'Team — designer', revocable: true },
+      { label: 'Month 12 (cliff ends)', m: 12, pct: 25, role: 'Seed investor', revocable: false },
+      { label: 'Month 24', m: 24, pct: 50, role: 'Team — CTO', revocable: true },
+      { label: 'Month 36', m: 36, pct: 75, role: 'Strategic investor', revocable: false },
+      { label: 'Month 48', m: 48, pct: 100, role: 'Team — co-founder', revocable: true },
+      { label: 'Month 60 (after end)', m: 60, pct: 100, role: 'Pre-seed investor', revocable: false }
     ];
+    // Accounts #1..#8 from the local node (skip #0, the owner). Without them (MetaMask mode),
+    // fall back to fixed demo addresses nobody holds keys for: release still works and shows where tokens go.
+    const pool = accounts.filter(a => a.toLowerCase() !== owner.toLowerCase());
+    const bens = cases.map((_, i) => pool[i] || ethers.getAddress(ethers.dataSlice(ethers.id('vesting-demo-' + i), 12)));
+    if (pool.length < cases.length) log('table check: fewer than 8 node accounts, using demo addresses for the rest');
     for (let i = 0; i < cases.length; i++) {
-      const start = ts - BigInt(cases[i].m) * M;
-      const tx = await vault.createSchedule(account, amt, start, cliff, dur, true);
+      const c = cases[i];
+      const id = base + BigInt(i) + 1n;
+      const start = ts - BigInt(c.m) * M;
+      saveLabel(id, c.role);
+      const tx = await vault.createSchedule(bens[i], amt, start, cliff, dur, c.revocable);
       await tx.wait();
-      log('table check: created schedule #' + (base + BigInt(i) + 1n) + ' (' + cases[i].label + ')');
+      log('table check: created schedule #' + id + ' for ' + c.role + ' ' + short(bens[i]) + ' (' + c.label + ')');
     }
     const tol = amt * 3600n / dur; // 1 hour of drift
-    let html = '<tr><th>Case</th><th>Schedule</th><th>Expected</th><th>vestedAmount</th><th>Result</th></tr>';
+    let html = '<tr><th>Case</th><th>Schedule</th><th>Beneficiary</th><th>Revocable</th><th>Expected</th><th>vestedAmount</th><th>Result</th></tr>';
     let allOk = true;
     for (let i = 0; i < cases.length; i++) {
       const id = base + BigInt(i) + 1n;
@@ -410,7 +575,7 @@ $('selfcheck').onclick = async () => {
       const exp = amt * BigInt(cases[i].pct) / 100n;
       const ok = cases[i].pct === 0 ? v === 0n : (v >= exp && v - exp <= tol);
       if (!ok) allOk = false;
-      html += `<tr><td>${cases[i].label}</td><td>#${id}</td><td>${fmt(exp)}</td><td>${fmt(v)}</td><td class="${ok ? 'pass' : 'fail'}">${ok ? '✓ matches' : '✗ mismatch'}</td></tr>`;
+      html += `<tr><td>${cases[i].label}</td><td>#${id}</td><td>${copyable(bens[i], short(bens[i]))} ${roleTag(cases[i].role)}</td><td>${cases[i].revocable ? 'yes' : 'no'}</td><td>${fmt(exp)}</td><td>${fmt(v)}</td><td class="${ok ? 'pass' : 'fail'}">${ok ? '✓ matches' : '✗ mismatch'}</td></tr>`;
     }
     $('checkOut').innerHTML = html;
     log(allOk ? 'README table check: all 8 rows match ✓' : 'README table check: MISMATCH ✗', allOk ? 'ok' : 'err');

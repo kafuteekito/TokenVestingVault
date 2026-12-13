@@ -64,7 +64,7 @@ contract VestingVaultTest is Test {
         assertEq(ids.length, 1);
         assertEq(ids[0], 1);
 
-        (address b, uint256 total, uint256 released,,,, bool revocable, bool revoked,) = vault.schedules(id);
+        (address b, uint256 total, uint256 released,,,,, bool revocable, bool revoked) = vault.schedules(id);
         assertEq(b, alice);
         assertEq(total, TOTAL);
         assertEq(released, 0);
@@ -286,12 +286,17 @@ contract VestingVaultTest is Test {
     function test_WithdrawUnallocated_LeavesPromisedTokens() public {
         _create(true);
         vm.startPrank(owner);
-        vault.withdrawUnallocated(bob);
+        assertEq(vault.withdrawUnallocated(bob), 9 * TOTAL);
         assertEq(token.balanceOf(bob), 9 * TOTAL);
         assertEq(token.balanceOf(address(vault)), TOTAL);
         vm.expectRevert(VestingVault.NothingToWithdraw.selector);
         vault.withdrawUnallocated(bob);
         vm.stopPrank();
+    }
+
+    function test_Constructor_RevertsOnZeroToken() public {
+        vm.expectRevert(bytes("zero token"));
+        new VestingVault(IERC20(address(0)));
     }
 
     // ------------------------------------------------------------------

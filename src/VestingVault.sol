@@ -16,60 +16,42 @@ import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 contract VestingVault is Ownable, ReentrancyGuard {
     using SafeERC20 for IERC20;
 
-    // ===================================================================
-    // ============================ PROVIDED =============================
-    // ===================================================================
-    // NOTE: replace this block with the exact PROVIDED block from the
-    // assignment file if it differs — the grader relies on its names/types.
-
+    // forgefmt: disable-start
+    // ============================================================
+    //  PROVIDED PART (identical to the student starter file)
+    // ============================================================
     struct Schedule {
-        address beneficiary; // who receives the tokens
-        uint256 total; // total amount to vest
-        uint256 released; // amount already paid out
-        uint64 start; // unix timestamp when vesting starts
-        uint64 cliff; // seconds after start before anything vests
-        uint64 duration; // seconds after start until fully vested (cliff included)
-        bool revocable; // can the owner revoke this schedule?
-        bool revoked; // has it been revoked?
-        uint64 revokedAt; // timestamp of revocation (vesting is frozen here)
+        address beneficiary;
+        uint256 total;      // total tokens promised
+        uint256 released;   // tokens already paid out
+        uint64 start;       // unix time when vesting starts
+        uint64 cliff;       // seconds after `start` before ANY token vests
+        uint64 duration;    // seconds after `start` when 100% is vested
+        uint64 revokedAt;   // 0 while not revoked
+        bool revocable;
+        bool revoked;
     }
 
-    /// @notice The token being vested.
     IERC20 public immutable token;
-
-    /// @notice Number of schedules created so far (ids start at 1).
-    uint256 public scheduleCount;
-
-    /// @notice Tokens promised to beneficiaries and not yet paid out or returned.
-    uint256 public totalAllocated;
-
-    /// @notice Schedule data by id.
+    uint256 public scheduleCount;                       // ids start from 1
+    uint256 public totalAllocated;                      // tokens promised to beneficiaries and not yet paid out
     mapping(uint256 => Schedule) public schedules;
+    mapping(address => uint256[]) private _schedulesOf;
 
-    /// @dev Schedule ids per beneficiary.
-    mapping(address => uint256[]) internal _schedulesOf;
-
-    event ScheduleCreated(
-        uint256 indexed id,
-        address indexed beneficiary,
-        uint256 amount,
-        uint64 start,
-        uint64 cliff,
-        uint64 duration,
-        bool revocable
-    );
+    event ScheduleCreated(uint256 indexed id, address indexed beneficiary, uint256 amount, uint64 start, uint64 cliff, uint64 duration, bool revocable);
     event Released(uint256 indexed id, address indexed beneficiary, uint256 amount);
     event Revoked(uint256 indexed id, uint256 returnedToOwner);
     event ScheduleTransferred(uint256 indexed id, address indexed from, address indexed to);
 
-    /// @param token_ The ERC-20 token this vault vests.
     constructor(IERC20 token_) Ownable(msg.sender) {
+        require(address(token_) != address(0), "zero token");
         token = token_;
     }
 
-    // ===================================================================
-    // ========================== END PROVIDED ===========================
-    // ===================================================================
+    // ============================================================
+    //  END OF PROVIDED PART
+    // ============================================================
+    // forgefmt: disable-end
 
     // ----------------------------- Errors ------------------------------
 
@@ -120,9 +102,9 @@ contract VestingVault is Ownable, ReentrancyGuard {
             start: start,
             cliff: cliff,
             duration: duration,
+            revokedAt: 0,
             revocable: revocable,
-            revoked: false,
-            revokedAt: 0
+            revoked: false
         });
         _schedulesOf[beneficiary].push(id);
         totalAllocated += amount;
@@ -156,9 +138,10 @@ contract VestingVault is Ownable, ReentrancyGuard {
 
     /// @notice Sends tokens that are not promised to any schedule (e.g. sent by mistake) to `to`.
     /// @param to Recipient of the unallocated tokens.
-    function withdrawUnallocated(address to) external nonReentrant onlyOwner {
+    /// @return amount Amount of tokens sent to `to`.
+    function withdrawUnallocated(address to) external nonReentrant onlyOwner returns (uint256 amount) {
         if (to == address(0)) revert ZeroAddress();
-        uint256 amount = _unallocated();
+        amount = _unallocated();
         if (amount == 0) revert NothingToWithdraw();
         token.safeTransfer(to, amount);
     }
