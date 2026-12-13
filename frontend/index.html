@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VestingVault dApp</title>
+<style>
+  :root { --bg:#0f1115; --card:#181b22; --line:#2a2f3a; --txt:#e6e8ee; --dim:#8b93a5; --acc:#4da3ff; --ok:#3ecf8e; --err:#ff6b6b; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--txt); font:14px/1.45 system-ui, sans-serif; }
+  main { max-width:1100px; margin:0 auto; padding:20px; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  h2 { font-size:15px; margin:0 0 10px; color:var(--acc); }
+  .sub { color:var(--dim); margin-bottom:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; margin-bottom:14px; }
+  .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:8px; }
+  label { color:var(--dim); font-size:12px; display:block; margin-bottom:2px; }
+  input, select, button { background:#0f1218; color:var(--txt); border:1px solid var(--line); border-radius:6px; padding:7px 9px; font:inherit; }
+  input[type=text], input[type=number] { min-width:150px; }
+  input.wide { width:420px; max-width:100%; }
+  button { cursor:pointer; background:#1f2a3d; border-color:#33517a; }
+  button:hover { background:#27395a; }
+  button.small { padding:3px 8px; font-size:12px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; }
+  .stat { background:#0f1218; border:1px solid var(--line); border-radius:8px; padding:8px 10px; }
+  .stat b { display:block; font-size:16px; margin-top:2px; word-break:break-all; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:middle; }
+  th { color:var(--dim); font-weight:500; }
+  .mono { font-family: ui-monospace, Menlo, monospace; font-size:12px; }
+  .bar { width:110px; height:8px; background:#0f1218; border:1px solid var(--line); border-radius:4px; overflow:hidden; }
+  .bar > i { display:block; height:100%; background:var(--acc); }
+  .tag { padding:1px 7px; border-radius:10px; font-size:11px; border:1px solid var(--line); color:var(--dim); }
+  .tag.rev { color:var(--err); border-color:var(--err); }
+  #log { max-height:220px; overflow:auto; font-family:ui-monospace,Menlo,monospace; font-size:12px; }
+  #log .ok { color:var(--ok); } #log .err { color:var(--err); }
+  .pass { color:var(--ok); } .fail { color:var(--err); }
+  .scroll { overflow-x:auto; }
+  .hint { color:var(--dim); font-size:12px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>VestingVault dApp</h1>
+  <div class="sub">Front end for <span class="mono">VestingVault.sol</span>. Local test tool: connect to a local node (anvil / hardhat node) or MetaMask.</div>
+
+  <!-- 1. Connect -->
+  <section class="card">
+    <h2>1. Connect</h2>
+    <div class="row">
+      <div><label>Mode</label>
+        <select id="mode">
+          <option value="local">Local node (unlocked accounts, no MetaMask)</option>
+          <option value="metamask">MetaMask / injected wallet</option>
+        </select></div>
+      <div><label>RPC URL (local mode and time-warp)</label><input type="text" id="rpc" class="wide" value="http://127.0.0.1:8545"></div>
+      <div style="align-self:end"><button id="connect">Connect</button></div>
+    </div>
+    <div class="row" id="acctRow" style="display:none">
+      <div><label>Act as account</label><select id="acct" class="mono" style="min-width:420px"></select></div>
+    </div>
+    <div class="row">
+      <div><label>VestingVault address</label><input type="text" id="vaultAddr" class="wide" placeholder="0x..."></div>
+      <div style="align-self:end"><button id="load">Load vault</button></div>
+    </div>
+    <div class="hint" id="net">Not connected.</div>
+  </section>
+
+  <!-- 2. Overview -->
+  <section class="card">
+    <h2>2. Vault overview</h2>
+    <div class="grid">
+      <div class="stat">Role<b id="role">-</b></div>
+      <div class="stat">Owner<b id="owner" class="mono">-</b></div>
+      <div class="stat">Token<b id="tok" class="mono">-</b></div>
+      <div class="stat">Vault balance<b id="bal">-</b></div>
+      <div class="stat">Total allocated<b id="alloc">-</b></div>
+      <div class="stat">Unallocated<b id="unalloc">-</b></div>
+      <div class="stat">Schedules<b id="count">-</b></div>
+      <div class="stat">Chain time<b id="chainTime">-</b></div>
+    </div>
+  </section>
+
+  <!-- 3. Fund -->
+  <section class="card">
+    <h2>3. Fund the vault</h2>
+    <div class="row">
+      <div><label>Amount (tokens)</label><input type="number" id="fundAmt" value="1000"></div>
+      <div style="align-self:end"><button id="mint">Mint to vault (MockERC20)</button></div>
+      <div style="align-self:end"><button id="transfer">Transfer from my account</button></div>
+    </div>
+    <div class="row">
+      <div><label>Withdraw unallocated to (owner only)</label><input type="text" id="wdTo" class="wide" placeholder="0x..."></div>
+      <div style="align-self:end"><button id="withdraw">withdrawUnallocated</button></div>
+    </div>
+  </section>
+
+  <!-- 4. Create -->
+  <section class="card">
+    <h2>4. Create schedule (owner only)</h2>
+    <div class="row">
+      <div><label>Beneficiary</label><input type="text" id="ben" class="wide" placeholder="0x..."></div>
+      <div><label>Amount (tokens)</label><input type="number" id="amt" value="1000"></div>
+    </div>
+    <div class="row">
+      <div><label>Start offset, days (negative = in the past)</label><input type="number" id="off" value="0"></div>
+      <div><label>Cliff, days</label><input type="number" id="cliff" value="360"></div>
+      <div><label>Duration, days</label><input type="number" id="dur" value="1440"></div>
+      <div><label>&nbsp;</label><label style="display:inline"><input type="checkbox" id="rev" checked> revocable</label></div>
+      <div style="align-self:end"><button id="create">createSchedule</button></div>
+    </div>
+    <div class="hint">Preset 12-month cliff + 48-month linear (30-day months): cliff 360, duration 1440. Start is chain time + offset.</div>
+  </section>
+
+  <!-- 5. Schedules -->
+  <section class="card">
+    <div class="row" style="justify-content:space-between">
+      <h2 style="margin:0">5. Schedules</h2>
+      <button id="refresh" class="small">Refresh</button>
+    </div>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>ID</th><th>Beneficiary</th><th>Total</th><th>Vested</th><th>Released</th><th>Releasable</th><th>Progress</th><th>Start / cliff / duration</th><th>Status</th><th>Actions</th></tr></thead>
+        <tbody id="rows"><tr><td colspan="10" class="hint">Load a vault first.</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6. Dev tools -->
+  <section class="card">
+    <h2>6. Dev tools (local node only)</h2>
+    <div class="row">
+      <button class="small" onclick="warp(1)">+1 day</button>
+      <button class="small" onclick="warp(30)">+30 days (1 month)</button>
+      <button class="small" onclick="warp(360)">+360 days (12 months)</button>
+      <input type="number" id="warpDays" value="90" style="min-width:90px;width:90px">
+      <button class="small" onclick="warp(Number($('warpDays').value))">+ custom days</button>
+    </div>
+    <div class="hint">Uses evm_increaseTime + evm_mine on the RPC URL above. Chain time never goes back: restart the node to reset.</div>
+    <hr style="border-color:var(--line)">
+    <div class="row">
+      <button id="selfcheck">Run README table check (creates 8 schedules)</button>
+    </div>
+    <div class="hint">Creates 8 retroactive schedules of 1000 tokens (cliff 12 m, duration 48 m, 30-day months), reads <span class="mono">vestedAmount</span> and compares with the table in the README. Must be run as the owner.</div>
+    <div class="scroll"><table id="checkOut" style="margin-top:8px"></table></div>
+  </section>
+
+  <!-- Log -->
+  <section class="card">
+    <h2>Log</h2>
+    <div id="log"></div>
+  </section>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/ethers@6.13.4/dist/ethers.umd.min.js"></script>
+<script>
+const VAULT_ABI = [
+  'function token() view returns (address)',
+  'function owner() view returns (address)',
+  'function scheduleCount() view returns (uint256)',
+  'function totalAllocated() view returns (uint256)',
+  'function schedules(uint256) view returns (address beneficiary, uint256 total, uint256 released, uint64 start, uint64 cliff, uint64 duration, bool revocable, bool revoked, uint64 revokedAt)',
+  'function schedulesOf(address) view returns (uint256[])',
+  'function vestedAmount(uint256) view returns (uint256)',
+  'function releasable(uint256) view returns (uint256)',
+  'function createSchedule(address,uint256,uint64,uint64,uint64,bool) returns (uint256)',
+  'function revoke(uint256) returns (uint256)',
+  'function release(uint256) returns (uint256)',
+  'function withdrawUnallocated(address)',
+  'function transferSchedule(uint256,address)',
+  'error ZeroAddress()',
+  'error ZeroAmount()',
+  'error ZeroDuration()',
+  'error CliffExceedsDuration()',
+  'error InsufficientUnallocated(uint256 available, uint256 requested)',
+  'error UnknownSchedule(uint256 id)',
+  'error NothingToRelease()',
+  'error NotRevocable()',
+  'error AlreadyRevoked()',
+  'error NothingToWithdraw()',
+  'error NotBeneficiary()',
+  'error OwnableUnauthorizedAccount(address account)',
+  'error OwnableInvalidOwner(address owner)',
+  'error ReentrancyGuardReentrantCall()',
+  'error SafeERC20FailedOperation(address token)'
+];
+const TOKEN_ABI = [
+  'function balanceOf(address) view returns (uint256)',
+  'function decimals() view returns (uint8)',
+  'function symbol() view returns (string)',
+  'function transfer(address,uint256) returns (bool)',
+  'function mint(address,uint256)',
+  'error ERC20InsufficientBalance(address sender, uint256 balance, uint256 needed)'
+];
+
+const $ = id => document.getElementById(id);
+let provider, signer, account, vault, token, vaultAddr, dec = 18, sym = 'TOKEN';
+
+function log(msg, cls = '') {
+  const d = document.createElement('div');
+  d.className = cls;
+  d.textContent = new Date().toLocaleTimeString() + '  ' + msg;
+  $('log').prepend(d);
+}
+function errMsg(e) {
+  if (e && e.revert) return 'revert: ' + e.revert.name + '(' + e.revert.args.map(String).join(', ') + ')';
+  return (e && (e.shortMessage || e.message)) || String(e);
+}
+const short = a => a.slice(0, 6) + '…' + a.slice(-4);
+const fmt = v => {
+  const n = Number(ethers.formatUnits(v, dec));
+  return n.toLocaleString(undefined, { maximumFractionDigits: 6 });
+};
+const parseAmt = s => ethers.parseUnits(String(s), dec);
+const fmtDate = ts => new Date(Number(ts) * 1000).toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
+const fmtDays = s => (Number(s) / 86400).toLocaleString(undefined, { maximumFractionDigits: 2 }) + ' d';
+
+async function send(label, fn) {
+  try {
+    log(label + ' …');
+    const tx = await fn();
+    await tx.wait();
+    log(label + ' ✓ ' + tx.hash.slice(0, 12) + '…', 'ok');
+    await refresh();
+    return true;
+  } catch (e) {
+    log(label + ' ✗ ' + errMsg(e), 'err');
+    return false;
+  }
+}
+
+async function connect() {
+  try {
+    if ($('mode').value === 'local') {
+      provider = new ethers.JsonRpcProvider($('rpc').value.trim());
+      const list = await provider.listAccounts();
+      $('acct').innerHTML = list.map((a, i) => `<option value="${a.address}">#${i}  ${a.address}</option>`).join('');
+      $('acctRow').style.display = '';
+      signer = await provider.getSigner($('acct').value);
+    } else {
+      if (!window.ethereum) throw new Error('No injected wallet (MetaMask) found');
+      provider = new ethers.BrowserProvider(window.ethereum);
+      await provider.send('eth_requestAccounts', []);
+      signer = await provider.getSigner();
+      $('acctRow').style.display = 'none';
+    }
+    account = await signer.getAddress();
+    const net = await provider.getNetwork();
+    $('net').textContent = 'Connected: chainId ' + net.chainId + ', account ' + account;
+    log('Connected as ' + account, 'ok');
+    try { const s = localStorage.getItem('vaultAddr'); if (s && !$('vaultAddr').value) $('vaultAddr').value = s; } catch {}
+    if (vault) await loadVault();
+  } catch (e) {
+    log('connect ✗ ' + errMsg(e), 'err');
+  }
+}
+
+$('acct').onchange = async () => {
+  signer = await provider.getSigner($('acct').value);
+  account = await signer.getAddress();
+  log('Now acting as ' + account);
+  if (vault) await loadVault();
+};
+
+async function loadVault() {
+  try {
+    if (!signer) throw new Error('Connect first');
+    vaultAddr = ethers.getAddress($('vaultAddr').value.trim());
+    vault = new ethers.Contract(vaultAddr, VAULT_ABI, signer);
+    const t = await vault.token();
+    token = new ethers.Contract(t, TOKEN_ABI, signer);
+    try { dec = Number(await token.decimals()); sym = await token.symbol(); } catch {}
+    try { localStorage.setItem('vaultAddr', vaultAddr); } catch {}
+    $('tok').textContent = sym + ' ' + short(t);
+    log('Vault loaded: ' + vaultAddr, 'ok');
+    await refresh();
+  } catch (e) {
+    vault = null;
+    log('load ✗ ' + errMsg(e), 'err');
+  }
+}
+
+async function refresh() {
+  if (!vault) return;
+  try {
+    const [owner, count, alloc, bal, blk] = await Promise.all([
+      vault.owner(), vault.scheduleCount(), vault.totalAllocated(),
+      token.balanceOf(vaultAddr), provider.getBlock('latest')
+    ]);
+    $('owner').textContent = short(owner);
+    $('bal').textContent = fmt(bal) + ' ' + sym;
+    $('alloc').textContent = fmt(alloc) + ' ' + sym;
+    $('unalloc').textContent = fmt(bal > alloc ? bal - alloc : 0n) + ' ' + sym;
+    $('count').textContent = count.toString();
+    $('chainTime').textContent = fmtDate(blk.timestamp);
+
+    const isOwner = owner.toLowerCase() === account.toLowerCase();
+    const mine = await vault.schedulesOf(account);
+    $('role').textContent = isOwner ? 'Owner' : (mine.length ? 'Beneficiary (' + mine.length + ')' : 'Stranger');
+
+    const rows = [];
+    for (let id = 1n; id <= count; id++) {
+      const s = await vault.schedules(id);
+      const vested = await vault.vestedAmount(id);
+      const rel = await vault.releasable(id);
+      const pct = s.total > 0n ? Number(vested * 10000n / s.total) / 100 : 0;
+      const isBen = s.beneficiary.toLowerCase() === account.toLowerCase();
+      const status = s.revoked ? '<span class="tag rev">revoked</span>' : (s.revocable ? '<span class="tag">revocable</span>' : '<span class="tag">locked-in</span>');
+      rows.push(`<tr>
+        <td>${id}</td>
+        <td class="mono" title="${s.beneficiary}">${short(s.beneficiary)}${isBen ? ' (you)' : ''}</td>
+        <td>${fmt(s.total)}</td>
+        <td>${fmt(vested)}</td>
+        <td>${fmt(s.released)}</td>
+        <td>${fmt(rel)}</td>
+        <td><div class="bar"><i style="width:${pct}%"></i></div><span class="hint">${pct}%</span></td>
+        <td class="hint">${fmtDate(s.start)}<br>cliff ${fmtDays(s.cliff)} · dur ${fmtDays(s.duration)}${s.revoked ? '<br>revoked at ' + fmtDate(s.revokedAt) : ''}</td>
+        <td>${status}</td>
+        <td>
+          <button class="small" onclick="act('release',${id})">release</button>
+          <button class="small" onclick="act('revoke',${id})">revoke</button>
+          <button class="small" onclick="act('transfer',${id})">transfer</button>
+        </td></tr>`);
+    }
+    $('rows').innerHTML = rows.join('') || '<tr><td colspan="10" class="hint">No schedules yet.</td></tr>';
+  } catch (e) {
+    log('refresh ✗ ' + errMsg(e), 'err');
+  }
+}
+
+window.act = async (op, id) => {
+  if (!vault) return;
+  if (op === 'release') return send('release #' + id, () => vault.release(id));
+  if (op === 'revoke') return send('revoke #' + id, () => vault.revoke(id));
+  if (op === 'transfer') {
+    const to = prompt('New beneficiary address for schedule #' + id);
+    if (!to) return;
+    return send('transferSchedule #' + id, () => vault.transferSchedule(id, to.trim()));
+  }
+};
+
+async function warp(days) {
+  try {
+    const secs = Math.round(days * 86400);
+    const dev = new ethers.JsonRpcProvider($('rpc').value.trim());
+    await dev.send('evm_increaseTime', [secs]);
+    await dev.send('evm_mine', []);
+    log('Time warped by ' + days + ' day(s)', 'ok');
+    await refresh();
+  } catch (e) {
+    log('warp ✗ ' + errMsg(e) + ' (only works on a local node)', 'err');
+  }
+}
+window.warp = warp;
+
+$('connect').onclick = connect;
+$('load').onclick = loadVault;
+$('refresh').onclick = refresh;
+$('mint').onclick = () => vault && send('mint', () => token.mint(vaultAddr, parseAmt($('fundAmt').value)));
+$('transfer').onclick = () => vault && send('transfer', () => token.transfer(vaultAddr, parseAmt($('fundAmt').value)));
+$('withdraw').onclick = () => vault && send('withdrawUnallocated', () => vault.withdrawUnallocated($('wdTo').value.trim()));
+$('create').onclick = async () => {
+  if (!vault) return;
+  const blk = await provider.getBlock('latest');
+  const day = 86400;
+  const start = BigInt(blk.timestamp) + BigInt(Math.round(Number($('off').value) * day));
+  const cliff = BigInt(Math.round(Number($('cliff').value) * day));
+  const dur = BigInt(Math.round(Number($('dur').value) * day));
+  send('createSchedule', () => vault.createSchedule($('ben').value.trim(), parseAmt($('amt').value), start, cliff, dur, $('rev').checked));
+};
+
+$('selfcheck').onclick = async () => {
+  if (!vault) return log('Load a vault first', 'err');
+  try {
+    const M = 2592000n; // 30 days
+    const cliff = 12n * M, dur = 48n * M;
+    const amt = ethers.parseUnits('1000', dec);
+    const need = amt * 8n;
+    const bal = await token.balanceOf(vaultAddr);
+    const alloc = await vault.totalAllocated();
+    const free = bal > alloc ? bal - alloc : 0n;
+    if (free < need) {
+      log('Minting ' + fmt(need - free) + ' ' + sym + ' to the vault …');
+      await (await token.mint(vaultAddr, need - free)).wait();
+    }
+    const ts = BigInt((await provider.getBlock('latest')).timestamp);
+    const base = await vault.scheduleCount();
+    const cases = [
+      { label: 'Before start', m: -1, pct: 0 },
+      { label: 'Month 6 (inside cliff)', m: 6, pct: 0 },
+      { label: 'Month 11', m: 11, pct: 0 },
+      { label: 'Month 12 (cliff ends)', m: 12, pct: 25 },
+      { label: 'Month 24', m: 24, pct: 50 },
+      { label: 'Month 36', m: 36, pct: 75 },
+      { label: 'Month 48', m: 48, pct: 100 },
+      { label: 'Month 60 (after end)', m: 60, pct: 100 }
+    ];
+    for (let i = 0; i < cases.length; i++) {
+      const start = ts - BigInt(cases[i].m) * M;
+      const tx = await vault.createSchedule(account, amt, start, cliff, dur, true);
+      await tx.wait();
+      log('table check: created schedule #' + (base + BigInt(i) + 1n) + ' (' + cases[i].label + ')');
+    }
+    const tol = amt * 3600n / dur; // 1 hour of drift
+    let html = '<tr><th>Case</th><th>Schedule</th><th>Expected</th><th>vestedAmount</th><th>Result</th></tr>';
+    let allOk = true;
+    for (let i = 0; i < cases.length; i++) {
+      const id = base + BigInt(i) + 1n;
+      const v = await vault.vestedAmount(id);
+      const exp = amt * BigInt(cases[i].pct) / 100n;
+      const ok = cases[i].pct === 0 ? v === 0n : (v >= exp && v - exp <= tol);
+      if (!ok) allOk = false;
+      html += `<tr><td>${cases[i].label}</td><td>#${id}</td><td>${fmt(exp)}</td><td>${fmt(v)}</td><td class="${ok ? 'pass' : 'fail'}">${ok ? '✓ matches' : '✗ mismatch'}</td></tr>`;
+    }
+    $('checkOut').innerHTML = html;
+    log(allOk ? 'README table check: all 8 rows match ✓' : 'README table check: MISMATCH ✗', allOk ? 'ok' : 'err');
+    await refresh();
+  } catch (e) {
+    log('table check ✗ ' + errMsg(e), 'err');
+  }
+};
+</script>
+</body>
+</html>

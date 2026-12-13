@@ -6,6 +6,7 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 
 /// @title VestingVault
 /// @notice Multi-beneficiary token vesting vault with cliff, linear unlock and owner revocation.
@@ -134,7 +135,7 @@ contract VestingVault is Ownable, ReentrancyGuard {
     /// @dev Revoking a fully vested schedule is allowed and returns 0.
     /// @param id Schedule id.
     /// @return returned Amount of tokens sent back to the owner.
-    function revoke(uint256 id) external onlyOwner nonReentrant returns (uint256 returned) {
+    function revoke(uint256 id) external nonReentrant onlyOwner returns (uint256 returned) {
         Schedule storage s = _get(id);
         if (!s.revocable) revert NotRevocable();
         if (s.revoked) revert AlreadyRevoked();
@@ -144,7 +145,7 @@ contract VestingVault is Ownable, ReentrancyGuard {
 
         // Effects
         s.revoked = true;
-        s.revokedAt = uint64(block.timestamp);
+        s.revokedAt = SafeCast.toUint64(block.timestamp);
         totalAllocated -= returned;
 
         emit Revoked(id, returned);
@@ -155,7 +156,7 @@ contract VestingVault is Ownable, ReentrancyGuard {
 
     /// @notice Sends tokens that are not promised to any schedule (e.g. sent by mistake) to `to`.
     /// @param to Recipient of the unallocated tokens.
-    function withdrawUnallocated(address to) external onlyOwner nonReentrant {
+    function withdrawUnallocated(address to) external nonReentrant onlyOwner {
         if (to == address(0)) revert ZeroAddress();
         uint256 amount = _unallocated();
         if (amount == 0) revert NothingToWithdraw();
@@ -236,7 +237,10 @@ contract VestingVault is Ownable, ReentrancyGuard {
     function _vested(Schedule storage s) internal view returns (uint256) {
         uint256 t = s.revoked ? s.revokedAt : block.timestamp;
         uint256 start = s.start;
+        // Vesting schedules intentionally rely on block.timestamp for cliffs and durations.
+        // forge-lint: disable-next-line(block-timestamp)
         if (t < start + s.cliff) return 0;
+        // forge-lint: disable-next-line(block-timestamp)
         if (t >= start + s.duration) return s.total;
         return Math.mulDiv(s.total, t - start, s.duration);
     }
