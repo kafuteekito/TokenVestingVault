@@ -2,7 +2,7 @@
 
 A multi-beneficiary ERC-20 vesting vault with cliff, linear unlock and owner revocation, built for token projects that need to distribute tokens to a team, investors and advisors over time instead of all at once.
 
-[![CI](https://github.com/<your-username>/token-vesting-vault/actions/workflows/test.yml/badge.svg)](https://github.com/<your-username>/token-vesting-vault/actions)
+[![CI](https://github.com/kafuteekito/TokenVestingVault/actions/workflows/test.yml/badge.svg)](https://github.com/kafuteekito/TokenVestingVault/actions)
 
 ## Overview
 
@@ -17,7 +17,20 @@ Key properties:
 - **No over-promising**: a schedule can only be created if the vault holds enough tokens that are not yet promised to someone else.
 - **Transferable schedules**: a beneficiary can move a schedule to a new wallet (the already released amount is preserved).
 
-Built on OpenZeppelin v5 (`Ownable`, `SafeERC20`, `ReentrancyGuard`, `Math`), Solidity `^0.8.20`.
+Built with Foundry on OpenZeppelin v5 (`Ownable`, `SafeERC20`, `ReentrancyGuard`, `Math`, `SafeCast`). Pragma `^0.8.20`, compiled with solc `0.8.28`.
+
+## Project structure
+
+```
+src/VestingVault.sol                 the vault contract
+test/VestingVault.t.sol              unit and fuzz tests
+test/VestingVault.invariant.t.sol    invariant tests (handler-based)
+test/mocks/MockERC20.sol             mintable test token
+test/mocks/ReentrantToken.sol        token with a transfer callback, used for the reentrancy test
+script/Deploy.s.sol                  deploys a MockERC20 + vault and funds the vault
+frontend/index.html                  single-file dApp for trying the vault on a local node
+.github/workflows/test.yml           CI: fmt check, build, tests
+```
 
 ## How vesting works
 
@@ -29,7 +42,7 @@ t >= start + duration  ->  vested = total
 otherwise              ->  vested = total * (t - start) / duration   (rounded down)
 ```
 
-`duration` includes the cliff. `releasable = vested - released`.
+`duration` includes the cliff, and `cliff <= duration` is enforced. `releasable = vested - released`.
 
 ### Example: 1,000,000 tokens, 12-month cliff, 48-month duration
 
@@ -47,16 +60,17 @@ otherwise              ->  vested = total * (t - start) / duration   (rounded do
 
 ```
 vested
-1.0M |                                   ________________
-     |                              ____/
-0.75M|                         ____/
-     |                    ____/
-0.5M |               ____/
-     |          ____/
-0.25M|     ____/|
-     |    |     (jump at cliff end)
-   0 |____|_____|_____|_____|_____|_____|_____|____ time
-     0   12    18    24    30    36    42    48  months
+ 1.0M |                                    ●───────
+      |                              ╱
+0.75M |                        ●
+      |                  ╱
+ 0.5M |            ●
+      |      ╱
+0.25M |     ●   <- jump at cliff end
+      |     │
+    0 |─────┘
+      +-----+-----+-----+-----+-----+-----+-----+--> months
+      0    12    18    24    30    36    42    48
 ```
 
 When the cliff ends, the part accrued up to that moment unlocks at once (25 % here), and vesting continues linearly.
@@ -70,18 +84,21 @@ Rounding is always down; the remainder is released at the end. For `total = 1000
 | Function | Who | Description |
 |---|---|---|
 | `createSchedule(beneficiary, amount, start, cliff, duration, revocable)` | owner | Creates a schedule backed by tokens already in the vault. Returns the id (starting from 1). |
-| `revoke(id)` | owner | Returns the unvested part to the owner and freezes vesting. Allowed after full vesting (returns 0). |
+| `revoke(id)` | owner | Sends the unvested part to the owner and freezes vesting. Allowed after full vesting (returns 0). |
 | `withdrawUnallocated(to)` | owner | Sends out tokens that are not promised to any schedule (for example, sent by mistake). |
 | `release(id)` | anyone | Pays all releasable tokens to the schedule's beneficiary. |
 | `transferSchedule(id, newBeneficiary)` | beneficiary | Moves the schedule to a new address. |
 | `vestedAmount(id)` / `releasable(id)` | view | Vested and currently claimable amounts. |
 | `schedulesOf(beneficiary)` | view | Ids of all schedules of a beneficiary. |
+| `schedules(id)`, `scheduleCount`, `totalAllocated`, `token` | view | Public state. |
 
-Custom errors are used instead of revert strings (cheaper and easier to test).
+**Events:** `ScheduleCreated`, `Released`, `Revoked`, `ScheduleTransferred`.
+
+**Custom errors** (cheaper than revert strings and easy to test): `ZeroAddress`, `ZeroAmount`, `ZeroDuration`, `CliffExceedsDuration`, `InsufficientUnallocated(available, requested)`, `UnknownSchedule(id)`, `NothingToRelease`, `NotRevocable`, `AlreadyRevoked`, `NothingToWithdraw`, `NotBeneficiary`.
 
 ### Typical flow
 
-1. Deploy `VestingVault(token)`.
+1. Deploy `VestingVault(token)`. The deployer becomes the owner.
 2. Transfer tokens to the vault address.
 3. Owner calls `createSchedule(...)` for each beneficiary.
 4. Beneficiaries (or anyone) call `release(id)` over time.
@@ -92,17 +109,12 @@ Custom errors are used instead of revert strings (cheaper and easier to test).
 Requirements: [Foundry](https://book.getfoundry.sh/getting-started/installation).
 
 ```bash
-git clone https://github.com/<your-username>/token-vesting-vault
-cd token-vesting-vault
-forge install OpenZeppelin/openzeppelin-contracts
+git clone --recursive https://github.com/kafuteekito/TokenVestingVault
+cd TokenVestingVault
 forge build
 ```
 
-Make sure `foundry.toml` contains the remapping:
-
-```toml
-remappings = ["@openzeppelin/contracts/=lib/openzeppelin-contracts/contracts/"]
-```
+`forge-std` and `openzeppelin-contracts` are git submodules in `lib/`. If you cloned without `--recursive`, run `git submodule update --init --recursive`. The `@openzeppelin/contracts/` remapping is already set in `foundry.toml`.
 
 ## Running the tests
 
@@ -115,27 +127,63 @@ forge snapshot                      # gas snapshot
 
 The test suite covers:
 
-- `vestedAmount` before start, inside the cliff, exactly at the cliff, in the middle, at the end and after the end
+- `vestedAmount` before start, inside the cliff, exactly at the cliff, in the middle, at the end and after the end (the table above)
+- rounding down
 - repeated `release` calls: the sum of payouts equals `total` exactly
-- `revoke` before the cliff, in the middle and after the end
+- `release` by a stranger still pays the beneficiary
+- `revoke` before the cliff, in the middle and after the end; revoking twice or revoking a non-revocable schedule reverts
 - after `revoke`, the beneficiary can claim only what was vested at revocation time
-- the vault cannot promise more than it holds
-- access control: a stranger cannot create schedules, revoke, or release tokens "for themselves"
-- reentrancy attack with a callback token
+- the vault cannot promise more than it holds; retroactive schedules
+- access control on all owner functions
+- `withdrawUnallocated` never touches promised tokens
+- reentrancy attack with a callback token (`ReentrantToken`)
 - `transferSchedule` and `schedulesOf` bookkeeping
-- fuzz test: `vestedAmount` never exceeds `total` and never decreases over time
+- fuzz: `vestedAmount` never exceeds `total` and never decreases over time
+- fuzz: after revoke, vesting stays frozen and `returned to owner + paid to beneficiary == total` exactly
+- invariants (random sequences of create / release / revoke / transfer / withdraw / time warps):
+  - the vault balance always covers `totalAllocated`
+  - `totalAllocated` always equals the sum of `total - released` over live schedules (unvested part removed on revoke)
 
 ### Results
 
-<!-- Paste the real output of `forge test` and `forge coverage` here. Example format: -->
+Output of `forge test` and `forge coverage` (forge 1.10.1):
 
 ```
-Ran N tests: N passed, 0 failed
+VestingVaultTest           20 passed, 0 failed   (unit + fuzz, 1000 fuzz runs)
+VestingVaultInvariantTest   1 passed, 0 failed   (both invariants, 256 runs x 50 calls, 0 reverts)
+Ran 2 test suites: 21 tests passed, 0 failed, 0 skipped (21 total tests)
 
-| File                | % Lines | % Statements | % Branches | % Funcs |
-|---------------------|---------|--------------|------------|---------|
-| src/VestingVault.sol| XX.XX%  | XX.XX%       | XX.XX%     | XX.XX%  |
+| File                 | % Lines         | % Statements   | % Branches     | % Funcs         |
+|----------------------|-----------------|----------------|----------------|-----------------|
+| src/VestingVault.sol | 100.00% (76/76) | 98.97% (96/97) | 95.45% (21/22) | 100.00% (13/13) |
 ```
+
+## Local deployment and frontend
+
+1. Start a local node:
+
+   ```bash
+   anvil
+   ```
+
+2. Deploy a mock token and a vault funded with 1,000,000 tokens (use one of the private keys `anvil` prints; the deployer becomes the owner):
+
+   ```bash
+   forge script script/Deploy.s.sol --rpc-url http://127.0.0.1:8545 --broadcast --private-key <ANVIL_PRIVATE_KEY>
+   ```
+
+   The script prints the `Token` and `Vault` addresses.
+
+3. Open `frontend/index.html` in a browser (it loads ethers v6 from a CDN, no build step). Choose **Local node** mode (uses anvil's unlocked accounts, no MetaMask needed) or **MetaMask**, connect, paste the vault address and click **Load vault**.
+
+The dApp lets you:
+
+- see the vault overview (owner, balance, allocated / unallocated, chain time) and your role
+- fund the vault (mint the mock token or transfer from your account) and withdraw unallocated tokens
+- create schedules with start offset / cliff / duration in days
+- list schedules with vested / released / releasable amounts and call `release`, `revoke` and `transfer`
+- move chain time forward (`evm_increaseTime` + `evm_mine`) to watch vesting progress
+- run a self-check that creates schedules at the points of the table above and compares `vestedAmount` with it (must be run as the owner)
 
 ## Security model
 
@@ -166,8 +214,8 @@ There is no timelock, pause or multisig built in. In production, use a multisig 
 
 | Risk | Mitigation |
 |---|---|
-| Reentrancy (callback tokens such as ERC-777) | Checks-Effects-Interactions order in `release` and `revoke` (state updated before transfer), plus `nonReentrant` |
-| Overflow / precision loss | Solidity >= 0.8 checked arithmetic; multiplication before division via `Math.mulDiv` (no intermediate overflow) |
+| Reentrancy (callback tokens such as ERC-777) | Checks-Effects-Interactions order in `release` and `revoke` (state updated before transfer), plus `nonReentrant` on `release`, `revoke` and `withdrawUnallocated` |
+| Overflow / precision loss | Solidity >= 0.8 checked arithmetic; `Math.mulDiv` for `total * elapsed / duration` (full precision, no intermediate overflow); `SafeCast` for `revokedAt` |
 | Promising more than the vault holds | `createSchedule` requires `balance - totalAllocated >= amount`; `totalAllocated` is decreased on every payout and revocation |
 | Taking promised tokens out | `withdrawUnallocated` only sends `balance - totalAllocated` |
 | Paying the wrong address | `release` always sends to `schedule.beneficiary`, never to `msg.sender` |
@@ -178,7 +226,7 @@ There is no timelock, pause or multisig built in. In production, use a multisig 
 
 - **Centralization**: a single owner key controls creation and revocation (see above).
 - **Fee-on-transfer and rebasing tokens** are not supported: the vault may receive less than it accounts for.
-- **Blacklisting tokens (for example USDC)**: if a beneficiary is blacklisted, `release` for that schedule reverts; the beneficiary can use `transferSchedule` to a clean address.
+- **Blacklisting tokens (for example USDC)**: if a beneficiary is blacklisted, `release` for that schedule reverts; the beneficiary can use `transferSchedule` to a clean address. If the owner is blacklisted, `revoke` reverts.
 - **`renounceOwnership`** (inherited from `Ownable`) would leave unallocated tokens stuck forever and prevent new schedules and revocations.
 - **Large numbers of schedules per beneficiary**: `transferSchedule` loops over the sender's schedule list, so an owner who creates thousands of schedules for one address can make that address's transfers expensive.
 - **Not audited.** This is an educational / portfolio project.
@@ -194,12 +242,12 @@ There is no timelock, pause or multisig built in. In production, use a multisig 
 ## How to verify
 
 1. `forge test -vv` passes with no failures.
-2. `forge coverage` shows the coverage numbers pasted above.
+2. `forge coverage` shows the numbers in [Results](#results).
 3. Mutation check: temporarily break the contract and confirm that tests fail, for example
-   - swap `released += amount` and `safeTransfer` in `release`,
-   - remove the `revoked ? revokedAt : block.timestamp` freeze,
-   - replace `mulDiv(total, t - start, duration)` with `total / duration * (t - start)`.
-4. Manually check the examples in this README against `vestedAmount` using `vm.warp`.
+   - remove the `revoked ? revokedAt : block.timestamp` freeze in `_vested`,
+   - replace `Math.mulDiv(s.total, t - start, s.duration)` with `s.total / s.duration * (t - start)`,
+   - remove `nonReentrant` from `release` **and** move `s.released += amount` after `safeTransfer` (with only one of the two changes the attack is still blocked).
+4. Check the table in this README against `vestedAmount`, either with `vm.warp` in a test or with the self-check button in the frontend.
 
 ## License
 
